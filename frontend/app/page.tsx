@@ -6,6 +6,13 @@ type Message = {
   role: "user" | "assistant";
   content: string;
   sources?: string[];
+  usage?: {
+    model: string;
+    stage: string;
+    input_tokens: number;
+    output_tokens: number;
+    estimated_cost_usd: number | null;
+  } | null;
 };
 
 const apiBaseUrl =
@@ -42,6 +49,7 @@ export default function Home() {
         answer?: string;
         conversation_id?: string;
         sources?: string[];
+        usage?: Message["usage"];
         detail?: string;
       };
       if (!response.ok) {
@@ -63,6 +71,7 @@ export default function Home() {
           role: "assistant",
           content: answer,
           sources: payload.sources,
+          usage: payload.usage,
         },
       ]);
     } catch (requestError) {
@@ -100,6 +109,15 @@ export default function Home() {
               {message.sources && message.sources.length > 0 && (
                 <small className="sources">Sources: {message.sources.join(", ")}</small>
               )}
+              {message.usage && (
+                <small className="usage">
+                  {message.usage.model} · {message.usage.stage} ·{" "}
+                  {message.usage.input_tokens} in / {message.usage.output_tokens} out
+                  {message.usage.estimated_cost_usd === null
+                    ? ""
+                    : ` · $${message.usage.estimated_cost_usd.toFixed(6)}`}
+                </small>
+              )}
             </div>
           ))}
           {sending && <p className="status">Thinking…</p>}
@@ -119,7 +137,7 @@ export default function Home() {
             Send
           </button>
         </form>
-        <p className="notice">The starter API will show an error until the agent is configured.</p>
+        <p className="notice">Configure a Gemini key and a Knowledge Base retriever to enable grounded replies.</p>
       </section>
     </main>
   );

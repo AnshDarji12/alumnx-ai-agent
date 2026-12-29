@@ -17,12 +17,22 @@ dependencies:
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python -m uvicorn alumnx_agent.main:app --reload
+Copy-Item ..\.env.example ..\.env
+python -m uvicorn alumnx_agent.main:app --reload --env-file ..\.env
 ```
 
-The health check is at `http://localhost:8000/healthz`. The chat endpoint
-returns an explicit `503` until an agent implementation is configured; it
-never returns a made-up answer.
+The health check is at `http://localhost:8000/healthz`. The backend now has an
+explicit Gemini LLM gateway (`backend/src/alumnx_agent/gateway.py`) and a
+context-engineering harness (`backend/src/alumnx_agent/context_engineering.py`).
+The harness bounds history and retrieved evidence, marks retrieved context as
+untrusted, requires source-grounded answers, and returns per-query token/cost
+metadata. When no evidence is retrieved, it does not call the model.
+
+Configure `GEMINI_API_KEY` and the optional model pricing values from
+`.env.example`. Wire a Knowledge Base adapter and optional memory store through
+`create_configured_app(retriever=..., memory=...)`. The chat endpoint remains
+`503` until an agent is configured; retrieval and persistent conversation
+storage are the next integrations. The API does not invent a default answer.
 
 Run backend tests from `backend/`:
 
@@ -49,6 +59,6 @@ and your personal Alumnx MCP URL out of source control and browser code. Use
 only the MCP job-search tools; do not call `post_job`. Test resume upload with
 your own or synthetic resume only.
 
-The initial backend contract is test-driven. KB grounding, resume parsing,
-MCP search, feedback persistence, token accounting, and dashboard analytics
-are planned next; they are not represented as implemented in this starter.
+The API, gateway, and context assembly are covered by tests. KB ingestion and
+retrieval, resume parsing, MCP search, feedback persistence, durable memory,
+and dashboard analytics remain to be implemented.

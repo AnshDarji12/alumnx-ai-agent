@@ -6,12 +6,23 @@ from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
+class ChatUsage(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    model: str
+    stage: str
+    input_tokens: int = Field(ge=0)
+    output_tokens: int = Field(ge=0)
+    estimated_cost_usd: float | None = Field(default=None, ge=0)
+
+
 class ChatReply(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     conversation_id: str
     answer: str
     sources: list[str] = Field(default_factory=list)
+    usage: ChatUsage | None = None
 
 
 class ChatAgent(Protocol):

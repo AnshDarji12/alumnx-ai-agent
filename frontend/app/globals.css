@@ -132,7 +132,8 @@ body {
   align-self: flex-start;
 }
 
-.sources {
+.sources,
+.usage {
   padding: 0 8px;
   color: #64727c;
   font-size: 11px;
