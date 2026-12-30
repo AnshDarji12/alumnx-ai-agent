@@ -72,16 +72,30 @@ npm run dev
 Set `NEXT_PUBLIC_API_BASE_URL` to the backend URL when it differs from
 `http://localhost:8000`.
 
+## Local-first workflow
+
+Run the backend and frontend locally and finish the Knowledge Base integration
+before choosing deployment settings. The current API is intentionally an
+unconfigured scaffold until a real Knowledge Base retriever is wired: `/healthz`
+should report healthy, while `/api/v1/chat` returns `503` until that happens.
+
+The existing GitHub Actions CI workflow runs backend tests and frontend
+lint/build on pushes and pull requests. No deployment workflow is configured.
+After local retrieval, chat, privacy, and regression tests pass, Railway can be
+configured as a separate deployment step; nothing deploys automatically today.
+
 ## Configuration and safety
 
 Copy the root `.env.example` to `.env` for local configuration. Keep API keys
 and your personal Alumnx MCP URL out of source control and browser code. Use
 only the MCP job-search tools; do not call `post_job`. Test resume upload with
-your own or synthetic resume only.
+synthetic resumes only when using the FDE key, because its prompts and replies
+are visible to organizers.
+If an API key has been shared in a chat, public issue, or repository, revoke it
+and create a replacement before use.
 
 The GitHub Actions CI workflow runs backend tests and frontend lint/build on
-pushes and pull requests. SDK integration tests use a fake client; they do not
-call the paid FDE endpoint. KB ingestion/retrieval, resume parsing, MCP search,
-feedback persistence, durable memory, and dashboard analytics remain to be
-implemented. Deployment/CD depends on choosing a hosting target and adding its
-deployment secret in GitHub Actions.
+pushes and pull requests. SDK integration tests use a fake transport; they do
+not call the paid FDE endpoint. KB ingestion/retrieval, resume parsing, MCP
+search, feedback persistence, durable memory, and dashboard analytics remain
+to be implemented.

@@ -3,12 +3,20 @@ from fastapi.testclient import TestClient
 
 from alumnx_agent.agent_factory import create_context_engineering_agent
 from alumnx_agent.context_engineering import ContextEngineeringAgent, Evidence
+from alumnx_agent.main import parse_allowed_origins
 from alumnx_agent.runtime import create_configured_app
 
 
 class EmptyRetriever:
     async def retrieve(self, query: str, *, limit: int) -> list[Evidence]:
         return []
+
+
+def test_allowed_origins_parse_exact_comma_separated_origins() -> None:
+    assert parse_allowed_origins(
+        " https://alumnx.example, https://preview.example "
+    ) == ["https://alumnx.example", "https://preview.example"]
+    assert parse_allowed_origins("") is None
 
 
 def test_agent_factory_requires_a_gemini_key() -> None:
