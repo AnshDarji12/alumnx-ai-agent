@@ -50,9 +50,37 @@ curl.exe https://fde-talent-hunt-geminikeys.onrender.com/v1/usage `
   -H "Authorization: Bearer $env:GEMINI_FDE_TALENT_HUNT_KEY"
 ```
 
-The chat endpoint remains `503` until a Knowledge Base retriever is configured
-with `create_configured_app(retriever=..., memory=...)`. Real KB ingestion and
-persistent conversation storage are still planned integrations.
+When `DATABASE_URL`, `GEMINI_FDE_TALENT_HUNT_KEY`, and
+`ALUMNX_KB_DOCUMENT_VERSION` are configured, `main.py` composes the hosted
+PostgreSQL retriever and the context-engineering agent. With none of those
+settings present, `/api/v1/chat` stays explicitly unconfigured (`503`); partial
+configuration fails at startup instead of silently falling back. Real KB
+document import and persistent conversation storage are still planned.
+
+Persistent application data is designed for Railway-hosted PostgreSQL with
+`pgvector`; SQLite and localhost database URLs are intentionally rejected.
+For local app development, set `DATABASE_URL` to a separate hosted development
+database in `.env` (never use the production URL). Automated tests use isolated
+in-memory/fake dependencies and do not require or write to a database. The
+database migration command, run from `backend/` after a hosted development URL
+has been configured, is:
+
+```powershell
+python -m alembic -c alembic.ini upgrade head
+```
+
+The migration creates the versioned Knowledge Base chunk table, a cosine-vector
+index, and an English full-text index. Chunking preserves document sections and
+uses a starting budget of 2,400 characters with 240 characters of overlap;
+these are initial evaluation settings, not assumed optimal token counts. The
+retriever combines vector and keyword rankings. Do not run the migration until
+Railway PostgreSQL is provisioned and the development connection string is
+configured; no database has been provisioned by this project yet.
+
+After the hosted development database is configured and migrated, start the
+database-backed local API with the regular command above. `ALUMNX_KB_DOCUMENT_VERSION`
+must identify the KB revision that has been indexed. Production auth is not
+implemented yet, so this API must not be exposed publicly or deployed.
 
 Run backend tests from `backend/`:
 

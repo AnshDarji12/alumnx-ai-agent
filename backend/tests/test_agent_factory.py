@@ -3,7 +3,7 @@ from fastapi.testclient import TestClient
 
 from alumnx_agent.agent_factory import create_context_engineering_agent
 from alumnx_agent.context_engineering import ContextEngineeringAgent, Evidence
-from alumnx_agent.main import parse_allowed_origins
+from alumnx_agent.main import create_application, parse_allowed_origins
 from alumnx_agent.runtime import create_configured_app
 
 
@@ -17,6 +17,25 @@ def test_allowed_origins_parse_exact_comma_separated_origins() -> None:
         " https://alumnx.example, https://preview.example "
     ) == ["https://alumnx.example", "https://preview.example"]
     assert parse_allowed_origins("") is None
+
+
+def test_main_keeps_unconfigured_api_explicitly_unconfigured() -> None:
+    client = TestClient(create_application({}))
+
+    response = client.post(
+        "/api/v1/chat",
+        json={"message": "What programs do you offer?"},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == "The agent is not configured."
+
+
+def test_main_does_not_fall_back_when_database_configuration_is_partial() -> None:
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        create_application(
+            {"GEMINI_FDE_TALENT_HUNT_KEY": "test-key"}
+        )
 
 
 def test_agent_factory_requires_a_gemini_key() -> None:
