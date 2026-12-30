@@ -3,7 +3,7 @@ import re
 from typing import Literal, Protocol, Sequence
 
 from alumnx_agent.api import ChatReply, ChatUsage
-from alumnx_agent.gateway import LLMGateway
+from alumnx_agent.gemini_client import LanguageModelClient
 
 
 @dataclass(frozen=True)
@@ -67,12 +67,12 @@ class ContextEngineeringAgent:
         self,
         *,
         retriever: KnowledgeRetriever,
-        gateway: LLMGateway,
+        model_client: LanguageModelClient,
         memory: ConversationMemory | None = None,
         policy: ContextPolicy = ContextPolicy(),
     ) -> None:
         self._retriever = retriever
-        self._gateway = gateway
+        self._model_client = model_client
         self._memory = memory
         self._policy = policy
 
@@ -89,7 +89,7 @@ class ContextEngineeringAgent:
         selected_evidence = self._fit_evidence(evidence)
 
         if selected_evidence:
-            generated = await self._gateway.generate(
+            generated = await self._model_client.generate(
                 system_instruction=self.system_instruction,
                 user_content=self._assemble_context(
                     message,

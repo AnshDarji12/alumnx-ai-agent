@@ -171,8 +171,12 @@ body {
 }
 
 .notice {
-  margin: 0;
-  padding: 0 18px 12px;
+  margin: 0 16px 12px;
+  padding: 10px 12px;
+  border: 1px solid #e6c46b;
+  border-radius: 8px;
+  background: #fff8e6;
+  color: #694f0b;
   text-align: center;
 }
 

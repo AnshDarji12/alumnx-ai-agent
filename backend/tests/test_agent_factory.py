@@ -12,7 +12,7 @@ class EmptyRetriever:
 
 
 def test_agent_factory_requires_a_gemini_key() -> None:
-    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+    with pytest.raises(RuntimeError, match="GEMINI_FDE_TALENT_HUNT_KEY"):
         create_context_engineering_agent(
             retriever=EmptyRetriever(),
             environment={},
@@ -22,7 +22,7 @@ def test_agent_factory_requires_a_gemini_key() -> None:
 def test_agent_factory_builds_context_agent_from_environment() -> None:
     agent = create_context_engineering_agent(
         retriever=EmptyRetriever(),
-        environment={"GEMINI_API_KEY": "test-key"},
+        environment={"GEMINI_FDE_TALENT_HUNT_KEY": "test-key"},
     )
 
     assert isinstance(agent, ContextEngineeringAgent)
@@ -32,7 +32,7 @@ def test_configured_app_connects_api_to_context_harness() -> None:
     client = TestClient(
         create_configured_app(
             retriever=EmptyRetriever(),
-            environment={"GEMINI_API_KEY": "test-key"},
+            environment={"GEMINI_FDE_TALENT_HUNT_KEY": "test-key"},
         )
     )
 

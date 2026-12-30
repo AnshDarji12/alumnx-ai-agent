@@ -5,7 +5,7 @@ from alumnx_agent.context_engineering import (
     ConversationMemory,
     KnowledgeRetriever,
 )
-from alumnx_agent.gateway import GeminiGateway, GeminiGatewayConfig
+from alumnx_agent.gemini_client import GeminiClient, GeminiClientConfig
 
 
 def create_context_engineering_agent(
@@ -14,12 +14,14 @@ def create_context_engineering_agent(
     memory: ConversationMemory | None = None,
     environment: Mapping[str, str] | None = None,
 ) -> ContextEngineeringAgent:
-    config = GeminiGatewayConfig.from_environment(environment)
+    config = GeminiClientConfig.from_environment(environment)
     if config is None:
-        raise RuntimeError("GEMINI_API_KEY is required to configure the agent.")
-    gateway = GeminiGateway(config)
+        raise RuntimeError(
+            "GEMINI_FDE_TALENT_HUNT_KEY is required to configure the agent."
+        )
+    model_client = GeminiClient(config)
     return ContextEngineeringAgent(
         retriever=retriever,
-        gateway=gateway,
+        model_client=model_client,
         memory=memory,
     )

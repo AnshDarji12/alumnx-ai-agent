@@ -14,7 +14,7 @@ class FakeAgent:
             answer="The Knowledge Base lists the available programs.",
             sources=["kb:programs"],
             usage=ChatUsage(
-                model="gemini-2.5-flash",
+                model="gemini-3.5-flash-lite",
                 stage="answer_generation",
                 input_tokens=100,
                 output_tokens=25,

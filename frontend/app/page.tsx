@@ -137,7 +137,11 @@ export default function Home() {
             Send
           </button>
         </form>
-        <p className="notice">Configure a Gemini key and a Knowledge Base retriever to enable grounded replies.</p>
+        <p className="notice" role="note">
+          This demo sends prompts to the Alumnx FDE Gemini service. Organizers
+          can see requests and replies; use public or synthetic information
+          only. Never enter personal, confidential, or secret data.
+        </p>
       </section>
     </main>
   );

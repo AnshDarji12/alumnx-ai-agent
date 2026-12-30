@@ -7,6 +7,7 @@ Starter monorepo for the Alumnx AI FDE Talent Hunt project.
 - `backend/` — FastAPI API and Python tests.
 - `frontend/` — Next.js chat shell.
 - `docs-architecture.excalidraw` — editable system architecture.
+- `docs/architecture-submission.md` — detailed architecture and email draft.
 
 ## Run the backend
 
@@ -21,18 +22,37 @@ Copy-Item ..\.env.example ..\.env
 python -m uvicorn alumnx_agent.main:app --reload --env-file ..\.env
 ```
 
-The health check is at `http://localhost:8000/healthz`. The backend now has an
-explicit Gemini LLM gateway (`backend/src/alumnx_agent/gateway.py`) and a
-context-engineering harness (`backend/src/alumnx_agent/context_engineering.py`).
-The harness bounds history and retrieved evidence, marks retrieved context as
-untrusted, requires source-grounded answers, and returns per-query token/cost
-metadata. When no evidence is retrieved, it does not call the model.
+The health check is at `http://localhost:8000/healthz`. The agent uses Google's
+`google-genai` SDK from its backend harness, configured to call the Alumnx FDE
+Gemini endpoint (not Google's public endpoint). Its default generation model is
+`gemini-3.5-flash-lite`; embeddings default to `gemini-embedding-001`.
 
-Configure `GEMINI_API_KEY` and the optional model pricing values from
-`.env.example`. Wire a Knowledge Base adapter and optional memory store through
-`create_configured_app(retriever=..., memory=...)`. The chat endpoint remains
-`503` until an agent is configured; retrieval and persistent conversation
-storage are the next integrations. The API does not invent a default answer.
+The context-engineering harness bounds history and retrieved evidence, marks
+retrieved context as untrusted, requires source-grounded answers, and returns
+per-query token/cost metadata. Model requests are capped at 200 KB and 4,096
+output tokens. SDK retries are disabled so rate-limit errors are surfaced
+without hidden repeat requests. When no evidence is retrieved, the agent does
+not call the model.
+
+Copy `.env.example` to `.env` and set `GEMINI_FDE_TALENT_HUNT_KEY` locally;
+never paste the key into source code, chat, logs, or Git. `.env` is ignored by
+Git. Keep `GEMINI_BASE_URL` set to the provided FDE endpoint. The key guide
+states that requests/replies are visible to organizers, and limits usage to
+₹50/month, 30 requests/minute, and 200 KB per request. Use synthetic data only;
+do not send confidential or personal resume information.
+
+With the key available in the current PowerShell session as
+`$env:GEMINI_FDE_TALENT_HUNT_KEY`, check its remaining spend without putting
+the key itself in command history:
+
+```powershell
+curl.exe https://fde-talent-hunt-geminikeys.onrender.com/v1/usage `
+  -H "Authorization: Bearer $env:GEMINI_FDE_TALENT_HUNT_KEY"
+```
+
+The chat endpoint remains `503` until a Knowledge Base retriever is configured
+with `create_configured_app(retriever=..., memory=...)`. Real KB ingestion and
+persistent conversation storage are still planned integrations.
 
 Run backend tests from `backend/`:
 
@@ -59,6 +79,9 @@ and your personal Alumnx MCP URL out of source control and browser code. Use
 only the MCP job-search tools; do not call `post_job`. Test resume upload with
 your own or synthetic resume only.
 
-The API, gateway, and context assembly are covered by tests. KB ingestion and
-retrieval, resume parsing, MCP search, feedback persistence, durable memory,
-and dashboard analytics remain to be implemented.
+The GitHub Actions CI workflow runs backend tests and frontend lint/build on
+pushes and pull requests. SDK integration tests use a fake client; they do not
+call the paid FDE endpoint. KB ingestion/retrieval, resume parsing, MCP search,
+feedback persistence, durable memory, and dashboard analytics remain to be
+implemented. Deployment/CD depends on choosing a hosting target and adding its
+deployment secret in GitHub Actions.
