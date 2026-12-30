@@ -162,3 +162,108 @@ def test_context_agent_rejects_citations_not_in_retrieved_evidence() -> None:
     assert "couldn't verify" in reply.answer.lower()
     assert reply.sources == []
     assert reply.usage is not None
+
+
+def test_context_agent_rejects_uncited_claims_after_a_valid_citation() -> None:
+    retriever = FakeRetriever(
+        [Evidence(source_id="kb:programs", text="AI Foundations is a program.")]
+    )
+    model_client = FakeModelClient(
+        answer=(
+            "AI Foundations is a program [kb:programs].\n"
+            "It guarantees a job after graduation."
+        )
+    )
+    agent = ContextEngineeringAgent(retriever=retriever, model_client=model_client)
+
+    reply = asyncio.run(agent.reply("Tell me about the program.", "conversation-5"))
+
+    assert "couldn't verify" in reply.answer.lower()
+    assert reply.sources == []
+
+
+def test_context_agent_rejects_citations_not_at_the_end_of_each_line() -> None:
+    retriever = FakeRetriever(
+        [Evidence(source_id="kb:programs", text="AI Foundations is a program.")]
+    )
+    model_client = FakeModelClient(
+        answer="AI Foundations is [kb:programs] definitely a program."
+    )
+    agent = ContextEngineeringAgent(retriever=retriever, model_client=model_client)
+
+    reply = asyncio.run(agent.reply("Tell me about the program.", "conversation-6"))
+
+    assert "couldn't verify" in reply.answer.lower()
+    assert reply.sources == []
+
+
+def test_context_agent_rejects_uncited_second_sentence_on_same_line() -> None:
+    retriever = FakeRetriever(
+        [Evidence(source_id="kb:programs", text="AI Foundations is a program.")]
+    )
+    model_client = FakeModelClient(
+        answer=(
+            "AI Foundations is a program [kb:programs]. "
+            "It guarantees a job after graduation."
+        )
+    )
+    agent = ContextEngineeringAgent(retriever=retriever, model_client=model_client)
+
+    reply = asyncio.run(agent.reply("Tell me about the program.", "conversation-8"))
+
+    assert "couldn't verify" in reply.answer.lower()
+    assert reply.sources == []
+
+
+def test_context_agent_rejects_uncited_first_sentence_before_cited_claim() -> None:
+    retriever = FakeRetriever(
+        [Evidence(source_id="kb:programs", text="AI Foundations is a program.")]
+    )
+    model_client = FakeModelClient(
+        answer=(
+            "It guarantees a job after graduation. "
+            "AI Foundations is a program [kb:programs]."
+        )
+    )
+    agent = ContextEngineeringAgent(retriever=retriever, model_client=model_client)
+
+    reply = asyncio.run(agent.reply("Tell me about the program.", "conversation-10"))
+
+    assert "couldn't verify" in reply.answer.lower()
+    assert reply.sources == []
+
+
+def test_context_agent_accepts_common_abbreviations_in_a_cited_claim() -> None:
+    retriever = FakeRetriever(
+        [Evidence(source_id="kb:founder", text="Vijender has a B.Tech degree.")]
+    )
+    model_client = FakeModelClient(
+        answer="The founder has a B.Tech degree [kb:founder]."
+    )
+    agent = ContextEngineeringAgent(retriever=retriever, model_client=model_client)
+
+    reply = asyncio.run(agent.reply("What degree does the founder have?", "conversation-9"))
+
+    assert reply.answer == model_client.answer
+    assert reply.sources == ["kb:founder"]
+
+
+def test_context_agent_accepts_multiple_cited_lines_and_deduplicates_sources() -> None:
+    retriever = FakeRetriever(
+        [
+            Evidence(source_id="kb:programs", text="AI Foundations is a program."),
+            Evidence(source_id="kb:curriculum", text="It covers agents and RAG."),
+        ]
+    )
+    model_client = FakeModelClient(
+        answer=(
+            "AI Foundations is a program [kb:programs].\n"
+            "It covers agents and RAG [kb:curriculum] [kb:programs]."
+        )
+    )
+    agent = ContextEngineeringAgent(retriever=retriever, model_client=model_client)
+
+    reply = asyncio.run(agent.reply("Tell me about the program.", "conversation-7"))
+
+    assert reply.answer == model_client.answer
+    assert reply.sources == ["kb:programs", "kb:curriculum"]

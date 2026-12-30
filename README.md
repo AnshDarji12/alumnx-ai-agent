@@ -34,6 +34,12 @@ output tokens. SDK retries are disabled so rate-limit errors are surfaced
 without hidden repeat requests. When no evidence is retrieved, the agent does
 not call the model.
 
+Generated answers must put one factual statement on each line and end each
+line with citation IDs from the retrieved evidence. The output gate rejects
+missing, misplaced, or unknown citations. This is a structural citation check;
+it does not independently prove semantic entailment between each claim and its
+source.
+
 Copy `.env.example` to `.env` and set `GEMINI_FDE_TALENT_HUNT_KEY` locally;
 never paste the key into source code, chat, logs, or Git. `.env` is ignored by
 Git. Keep `GEMINI_BASE_URL` set to the provided FDE endpoint. The key guide
