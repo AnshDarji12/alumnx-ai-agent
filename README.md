@@ -32,7 +32,8 @@ retrieved context as untrusted, requires source-grounded answers, and returns
 per-query token/cost metadata. Model requests are capped at 200 KB and 4,096
 output tokens. SDK retries are disabled so rate-limit errors are surfaced
 without hidden repeat requests. When no evidence is retrieved, the agent does
-not call the model.
+not call the model. Conversation totals include generation calls with returned
+token metadata; embedding calls are not yet included in those totals.
 
 Generated answers must put one factual statement on each line and end each
 line with citation IDs from the retrieved evidence. The output gate rejects
@@ -61,7 +62,9 @@ When `DATABASE_URL`, `GEMINI_FDE_TALENT_HUNT_KEY`, and
 PostgreSQL retriever and the context-engineering agent. With none of those
 settings present, `/api/v1/chat` stays explicitly unconfigured (`503`); partial
 configuration fails at startup instead of silently falling back. Real KB
-document import and persistent conversation storage are still planned.
+document import and a live database migration are still pending. Conversation
+messages, sources, per-query usage events, and conversation totals are now
+implemented against the hosted PostgreSQL schema.
 
 Persistent application data is designed for Railway-hosted PostgreSQL with
 `pgvector`; SQLite and localhost database URLs are intentionally rejected.
@@ -75,17 +78,21 @@ has been configured, is:
 python -m alembic -c alembic.ini upgrade head
 ```
 
-The migration creates the versioned Knowledge Base chunk table, a cosine-vector
-index, and an English full-text index. Chunking preserves document sections and
-uses a starting budget of 2,400 characters with 240 characters of overlap;
-these are initial evaluation settings, not assumed optimal token counts. The
-retriever combines vector and keyword rankings. Do not run the migration until
-Railway PostgreSQL is provisioned and the development connection string is
-configured; no database has been provisioned by this project yet.
+The migrations create versioned Knowledge Base chunks, conversation/message
+history, and per-stage usage events, plus a cosine-vector index and an English
+full-text index. Chunking preserves document sections and uses a starting
+budget of 2,400 characters with 240 characters of overlap; these are initial
+evaluation settings, not assumed optimal token counts. The retriever combines
+vector and keyword rankings. Do not run the migrations until Railway
+PostgreSQL is provisioned and the development connection string is configured;
+no database has been provisioned by this project yet.
 
 After the hosted development database is configured and migrated, start the
 database-backed local API with the regular command above. `ALUMNX_KB_DOCUMENT_VERSION`
-must identify the KB revision that has been indexed. Production auth is not
+must identify the KB revision that has been indexed. The API can restore saved
+history through `GET /api/v1/conversations/{conversation_id}`. The browser
+persists only that conversation ID; message contents and usage remain in the
+hosted database. Authentication and conversation ownership checks are not
 implemented yet, so this API must not be exposed publicly or deployed.
 
 Run backend tests from `backend/`:
@@ -109,9 +116,10 @@ Set `NEXT_PUBLIC_API_BASE_URL` to the backend URL when it differs from
 ## Local-first workflow
 
 Run the backend and frontend locally and finish the Knowledge Base integration
-before choosing deployment settings. The current API is intentionally an
-unconfigured scaffold until a real Knowledge Base retriever is wired: `/healthz`
-should report healthy, while `/api/v1/chat` returns `503` until that happens.
+before choosing deployment settings. The API remains intentionally unconfigured
+until the hosted development database is migrated, the source document is
+indexed, and runtime settings are present: `/healthz` should report healthy,
+while `/api/v1/chat` returns `503` without the configured agent.
 
 The existing GitHub Actions CI workflow runs backend tests and frontend
 lint/build on pushes and pull requests. No deployment workflow is configured.
@@ -130,6 +138,7 @@ and create a replacement before use.
 
 The GitHub Actions CI workflow runs backend tests and frontend lint/build on
 pushes and pull requests. SDK integration tests use a fake transport; they do
-not call the paid FDE endpoint. KB ingestion/retrieval, resume parsing, MCP
-search, feedback persistence, durable memory, and dashboard analytics remain
-to be implemented.
+not call the paid FDE endpoint. The KB indexing/retrieval and durable memory
+code require validation against a provisioned hosted development database and
+the real source document. Resume parsing, MCP search, feedback persistence,
+and dashboard analytics remain to be implemented.

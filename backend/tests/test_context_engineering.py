@@ -99,6 +99,8 @@ def test_context_agent_assembles_evidence_history_and_usage() -> None:
         estimated_cost_usd=0.0001,
     )
     assert len(memory.saved) == 2
+    assert memory.saved[-1].sources == ("kb:programs",)
+    assert memory.saved[-1].usage == reply.usage
 
 
 def test_context_agent_does_not_call_model_without_kb_evidence() -> None:

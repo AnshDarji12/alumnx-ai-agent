@@ -10,6 +10,7 @@ from alumnx_agent.context_engineering import (
     ConversationMemory,
     KnowledgeRetriever,
 )
+from alumnx_agent.conversation_store import PostgresConversationStore
 from alumnx_agent.database import (
     DatabaseConfig,
     create_database_engine,
@@ -65,6 +66,9 @@ def create_database_backed_app(
     model_client = GeminiClient(model_config)
     engine = create_database_engine(database_config)
     session_factory = create_session_factory(engine)
+    conversation_store = PostgresConversationStore(
+        session_factory=session_factory,
+    )
     retriever = PostgresKnowledgeRetriever(
         session_factory=session_factory,
         embedding_client=model_client,
@@ -74,10 +78,15 @@ def create_database_backed_app(
     agent: ChatAgent = ContextEngineeringAgent(
         retriever=retriever,
         model_client=model_client,
-        memory=memory,
+        memory=memory if memory is not None else conversation_store,
     )
-    app = create_app(agent=agent, allowed_origins=allowed_origins)
+    app = create_app(
+        agent=agent,
+        allowed_origins=allowed_origins,
+        conversation_repository=conversation_store,
+    )
     app.state.database_engine = engine
+    app.state.conversation_store = conversation_store
     app.state.knowledge_indexer = KnowledgeBaseIndexer(
         session_factory=session_factory,
         embedding_client=model_client,

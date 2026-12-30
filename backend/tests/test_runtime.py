@@ -3,6 +3,7 @@ from fastapi.testclient import TestClient
 
 from alumnx_agent import runtime
 from alumnx_agent.context_engineering import ContextEngineeringAgent
+from alumnx_agent.conversation_store import PostgresConversationStore
 
 
 DATABASE_URL = "postgresql://test:test@alumnx-dev.railway.app:5432/alumnx"
@@ -42,6 +43,8 @@ def test_database_backed_factory_composes_and_closes_remote_resources(
     app = runtime.create_database_backed_app(environment=ENVIRONMENT)
 
     assert isinstance(app.state.agent, ContextEngineeringAgent)
+    assert isinstance(app.state.conversation_store, PostgresConversationStore)
+    assert app.state.conversation_repository is app.state.conversation_store
     assert app.state.database_engine is engine
     assert app.state.knowledge_indexer is not None
     with TestClient(app) as client:

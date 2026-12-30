@@ -24,6 +24,8 @@ class Evidence:
 class ConversationTurn:
     role: Literal["user", "assistant"]
     content: str
+    sources: tuple[str, ...] = ()
+    usage: ChatUsage | None = None
 
 
 class KnowledgeRetriever(Protocol):
@@ -137,7 +139,12 @@ class ContextEngineeringAgent:
                 conversation_id,
                 [
                     ConversationTurn(role="user", content=message),
-                    ConversationTurn(role="assistant", content=answer),
+                    ConversationTurn(
+                        role="assistant",
+                        content=answer,
+                        sources=tuple(sources),
+                        usage=usage,
+                    ),
                 ],
             )
 

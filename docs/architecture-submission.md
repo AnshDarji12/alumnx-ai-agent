@@ -20,7 +20,7 @@ The agent is a web-based, WhatsApp-style assistant for Alumnx AI Labs. It:
 - Collects explicit Happy / Neutral / Not happy feedback. It evaluates
   conversation sentiment only when the user has not submitted feedback.
 - Reports query-level and conversation-level token usage and estimated model
-  cost.
+  cost for generation calls whose provider returns usage metadata.
 
 The agent is a bounded application workflow, not an autonomous multi-agent
 system. Known request types follow explicit routes; the model is used only for
@@ -76,7 +76,7 @@ Alumnx KB document
   -> extract headings, paragraphs, and table rows
   -> section-aware chunks + source/version metadata
   -> gemini-embedding-001 (batch up to 100 texts/request)
-  -> Neon PostgreSQL: pgvector + PostgreSQL full-text index
+  -> Railway PostgreSQL: pgvector + PostgreSQL full-text index
 
 ONLINE REQUEST
 Browser (Next.js chat, upload, feedback)
@@ -103,18 +103,19 @@ LLM OPS + EVALUATION (release feedback, not runtime self-modification)
   -> human-approved versioned prompt/schema/model/config -> harness
 
 SHARED DATA
-  Neon PostgreSQL -> KB chunks/vectors/full-text + conversations/memory
+  Railway PostgreSQL -> KB chunks/vectors/full-text + conversations/memory
   + separate HUMAN / AI_EVALUATED feedback + usage/trace events
 ```
 
 ### Layers and responsibilities
 
-1. **Client — Next.js:** chat, conversation list, PDF/DOCX upload, response
-   sources, feedback controls, and analytics. The browser never receives
-   Gemini or MCP credentials.
+1. **Client — Next.js:** implemented chat/history restore and conversation
+   usage summary; PDF/DOCX upload, feedback controls, and analytics remain
+   planned. The browser never receives Gemini or MCP credentials and stores
+   only a conversation ID for history restore.
 2. **API boundary — FastAPI + Pydantic:** validate request/response contracts,
-   size/type limits, session ownership and rate limits; generate a request ID;
-   return a response or explicit failure over the same REST request.
+   request contracts and message size; authentication, ownership, and API
+   rate limits remain required before public deployment.
 3. **Harness coordinator — Python:** load a bounded state, select a fixed
    route, call only that route's backend capabilities, assemble context, and
    enforce a maximum call budget. The model does not select arbitrary tools.
@@ -133,9 +134,10 @@ SHARED DATA
 7. **Tools — narrow capabilities:** hybrid KB retrieval, local resume parsing,
    `search_jobs_by_resume`, `search_jobs_by_keyword`, and backend feedback/
    usage writes. No generic SQL, shell, or `post_job` capability is exposed.
-8. **Data — Neon PostgreSQL:** keep conversation state, feedback provenance,
-   usage/trace events, and KB chunks/vectors/full-text metadata together. Do
-   not persist raw resume files.
+8. **Data — Railway PostgreSQL:** persist versioned KB chunks, conversation
+   messages/source metadata, and generation usage events. The migration and
+   store are implemented but have not been applied to a live database. Feedback
+   provenance and trace storage are future work. Do not persist raw resume files.
 9. **LLM Ops and evaluation:** correlate sanitized per-stage traces; monitor
    latency, failures, tokens/cost, retrieval and citation metrics; evaluate
    golden and sanitized examples; diagnose regressions; block unsafe/poor
@@ -147,12 +149,16 @@ small bounded call budget; direct orchestration is easier to inspect, test, and
 cost-control. Add a graph framework only if measured branching, durable
 recovery, or replay requirements justify it.
 
-**Implementation status:** the drawing is the target architecture. The current
-prototype has the FastAPI/Pydantic boundary, explicit Python harness, direct
-Gemini client, bounded history/evidence, citation checks, and usage metadata.
-Production KB ingestion/retrieval, durable PostgreSQL memory, resume/MCP
-integration, and the LLM Ops/evaluation release path are planned integrations,
-not claims that these services are already running.
+**Implementation status:** the drawing is the target architecture. Implemented
+code includes the FastAPI/Pydantic boundary, explicit Python harness, direct
+Gemini client, bounded history/evidence, structural citation checks, a Railway
+PostgreSQL schema/store for KB chunks, conversations and generation usage, and
+a chat UI that can restore history. The database has not been provisioned or
+migrated, and the Alumnx Overview document has not been imported or indexed.
+The citation gate checks format/source IDs but does not prove semantic
+entailment; PII filtering is not implemented. Resume/MCP, feedback, auth,
+tracing, and the LLM Ops/evaluation release path remain planned. Do not deploy
+or expose the current unauthenticated API publicly.
 
 ## 4. Draft system instructions
 
@@ -199,7 +205,7 @@ the MCP allowlist, validates output/source IDs, and keeps secrets server-side.
 | `search_jobs_by_resume` | Alumnx Jobs MCP, read-only | When a user uploads a resume and asks for opportunities; send only the minimized profile needed by the tool. |
 | `search_jobs_by_keyword` | Alumnx Jobs MCP, read-only | When the user asks for a role or keyword search without a resume. |
 | `record_feedback(conversation_id, rating)` | Backend API/database write, not an LLM tool | When the user explicitly selects Happy / Neutral / Not happy. Store as `HUMAN`. |
-| `record_usage(event)` | Internal backend write, not an LLM tool | After each model/tool stage, record stage, model ID, token counts, rate-card version, and estimated cost. |
+| `record_usage(event)` | Internal backend write, not an LLM tool | Implemented for generation calls: persist stage, model ID, provider-reported token counts, and estimated cost when configured. Embedding usage is not reported by the current client interface. |
 | Sentiment classification | Gemini 3.5 Flash-Lite task, not an external tool | Only when the conversation has no human feedback and input is non-confidential; store separately as `AI_EVALUATED`. |
 
 The Alumnx MCP URL and `GEMINI_FDE_TALENT_HUNT_KEY` are server-side environment variables.
@@ -213,20 +219,21 @@ over-build a streaming ingestion platform. The ingestion job will:
 
 1. Parse document headings, paragraphs, lists, and tables while retaining
    section titles and table headers.
-2. Split on section/paragraph boundaries, targeting **300–500 tokens per
-   chunk** with about **50 tokens of overlap** only when a long section must be
-   split. Keep short sections whole. Store table rows as self-contained
-   records with their header context.
+2. The current indexer uses an initial **2,400-character chunk budget** with
+   **240-character overlap** for long sections; it keeps section metadata and
+   table context. These character counts are initial settings, not token-exact
+   targets, and must be tuned with a labeled retrieval set.
 3. Attach `source_document`, `section_path`, `chunk_id`, `kb_version`,
    `content_hash`, `embedding_model`, and `embedding_dimensions`.
 4. Batch up to 100 document texts per request to `gemini-embedding-001`, with
    768 output dimensions to match the `pgvector` column. Use the same model,
    dimensions, and task formatting for document and query vectors. Re-index a
    changed KB version idempotently and remove stale chunks.
-5. At query time, embed the question plus a bounded amount of recent user
-   context. Retrieve vector top-5 and full-text top-5; combine with reciprocal
-   rank fusion, deduplicate, apply a minimum-evidence threshold, and pass no
-   more than the best 3 chunks to the answer prompt.
+5. At query time, embed the question plus bounded recent user context. The
+   retriever currently fetches up to 6 vector and 6 full-text matches, fuses
+   rankings with reciprocal-rank fusion, and the harness packs up to 6 chunks
+   within a 12,000-character evidence budget. A separate evidence-quality
+   threshold and semantic entailment check are not implemented.
 
 The chunk size is an initial measurable hypothesis, not a universal optimum.
 I will compare it on a small labeled question set using retrieval Recall@5,
@@ -235,18 +242,18 @@ against enough surrounding context to answer a complete program/cohort fact.
 
 ## 7. Vector database choice
 
-I propose **Neon PostgreSQL with `pgvector`**, plus PostgreSQL full-text search.
-The project already uses PostgreSQL in its architecture. It can keep
+The selected database is **Railway-managed PostgreSQL with `pgvector`**, plus
+PostgreSQL full-text search. It can keep
 conversations, feedback, usage events, KB metadata, and vectors together with
 normal joins and transactions; that avoids operating a second vector service
 and synchronizing duplicated metadata for this small KB.
 
-I will start with exact vector search and full-text search because the initial
-corpus is small. If measurements show latency or corpus growth requires it, I
-will add a pgvector HNSW index and tune recall/latency. Search is hybrid rather
-than vector-only because exact program names, acronyms, and cohort labels are
-important. A future migration to a dedicated vector service is justified only
-if measured scale or isolation requirements demand it.
+The current schema uses a pgvector HNSW index and PostgreSQL full-text search.
+Hybrid retrieval is preferred to vector-only search because exact program
+names, acronyms, and cohort labels are important. Validate index behavior and
+recall/latency on the hosted development database before treating it as
+production-ready. A future migration to a dedicated vector service is
+justified only if measured scale or isolation requirements demand it.
 
 ## 8. Cost estimate
 
@@ -260,11 +267,14 @@ pricing.
 ```text
 Typical KB call: about 1,600 input + 250 output tokens (estimate)
 Budget: about $0.55 / month shared by all requests
-Per-call token counts: read from model usage metadata
+Generation token counts: read from model usage metadata
 Actual spend: check the assigned key's /v1/usage endpoint
 ```
 
-To estimate an observed average, compare the `/v1/usage` spend before/after a
+The conversation summary currently includes generation calls only; embedding
+requests do not expose token metadata through the current client interface, so
+their cost is not included in the displayed totals. To estimate an observed
+average, compare the `/v1/usage` spend before/after a
 small isolated test batch and divide the delta by its request count; do not
 send personal or confidential content for that measurement. Include embeddings
 in the shared monthly allowance. The key instructions say this endpoint returns
@@ -273,8 +283,9 @@ key budget.
 
 ## 9. Reliability, privacy, and evaluation
 
-The separate operational feedback path is **trace → observe → evaluate →
-diagnose → release gate → release/rollback**. Each request gets a trace ID
+The target operational feedback path is **trace → observe → evaluate →
+diagnose → release gate → release/rollback**; distributed tracing and the
+evaluation release gate are not implemented yet. In the target, each request gets a trace ID
 correlating API, route, prompt/model version, tool outcome, latency, token usage,
 and estimated cost. Logs exclude API keys and raw resume text. Observability
 tracks p50/p95 latency, provider/MCP failures and retries, per-route cost,
@@ -312,7 +323,8 @@ next harness version.
 - [Gemini function calling](https://ai.google.dev/gemini-api/docs/function-calling)
 - [Google Cloud RAG reference architecture](https://cloud.google.com/architecture/rag-capable-gen-ai-app-using-vertex-ai)
 - [Google Gen AI evaluation overview](https://docs.cloud.google.com/gemini/platform/models/evaluation)
-- [Neon pgvector extension](https://neon.com/docs/extensions/pgvector)
+- [Railway PostgreSQL](https://docs.railway.com/guides/postgresql)
+- [pgvector](https://github.com/pgvector/pgvector)
 - [Anthropic: Building effective agents](https://www.anthropic.com/engineering/building-effective-agents)
 
 Regards,

@@ -58,6 +58,28 @@ body {
   margin: 0;
 }
 
+.header > div:nth-child(2) {
+  min-width: 0;
+}
+
+.new-conversation {
+  flex-shrink: 0;
+  margin-left: auto;
+  padding: 9px 12px;
+  border: 1px solid #cbd8d2;
+  border-radius: 20px;
+  background: white;
+  color: #176b4d;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.new-conversation:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+
 .header h1 {
   font-size: 17px;
 }
@@ -71,6 +93,29 @@ body {
 
 .header p {
   margin-top: 4px;
+}
+
+.usage-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 22px;
+  border-bottom: 1px solid #e4e9eb;
+  background: #f2faf5;
+  color: #3e5b4b;
+  font-size: 12px;
+}
+
+.usage-summary strong {
+  color: #176b4d;
+}
+
+.usage-summary ul {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  margin: 0;
+  padding-left: 18px;
 }
 
 .messages {
@@ -218,5 +263,19 @@ body {
 
   .messages {
     padding: 16px;
+  }
+
+  .header {
+    gap: 10px;
+    padding: 14px;
+  }
+
+  .header p {
+    font-size: 11px;
+  }
+
+  .new-conversation {
+    padding: 8px 10px;
+    font-size: 11px;
   }
 }
