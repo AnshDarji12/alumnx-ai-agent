@@ -1,88 +1,92 @@
 # Alumnx AI Agent
 
-A full-stack, WhatsApp-style Alumnx assistant. The app combines a Next.js
-client, a FastAPI backend, PostgreSQL/pgvector knowledge retrieval, Google
-sign-in, Gemini through the assigned FDE endpoint, and optional read-only
-Alumnx Jobs MCP search.
+A full-stack, WhatsApp-style assistant for Alumnx. This README is the visual
+architecture overview; the focused guides below explain each system boundary.
 
-## Repository map
+## System architecture
 
-```text
-backend/
-  src/alumnx_agent/
-    agents/         Chat orchestration, routing, sentiment, resume workflow
-    integrations/   Gemini, Google OAuth, Alumnx Jobs
-    knowledge/      KB ingestion, indexing, retrieval
-    observability/  Safe telemetry and opt-in tracing
-    persistence/    PostgreSQL models and stores
-    rate_limiting/  Shared API and model request limits
-    security/       Authentication and output redaction
-    api.py          HTTP routes and API contracts
-    main.py         ASGI application entry point
-    runtime.py      Application composition
-frontend/           Next.js user interface and same-origin API proxy
-backend/migrations/ Alembic database migrations
-docs/               Developer and architecture documentation
+```mermaid
+flowchart LR
+    user["User"]
+
+    subgraph web["Web app · Next.js"]
+        ui["Chat, resume upload,<br/>conversation history, analytics"]
+        proxy["Same-origin API proxy"]
+    end
+
+    subgraph api["Backend · FastAPI"]
+        boundary["API contracts<br/>Auth · validation · limits"]
+        harness["Python agent harness<br/>Deterministic route selection"]
+        gate["Output gate<br/>Citation IDs · limited redaction"]
+    end
+
+    subgraph capabilities["Bounded capabilities"]
+        retrieval["Hybrid KB retrieval"]
+        resume["Local resume parsing<br/>Profile minimization"]
+        jobs["Read-only Alumnx Jobs MCP"]
+        model["Gemini client<br/>Assigned FDE endpoint"]
+    end
+
+    subgraph data["Application data · PostgreSQL"]
+        vectors["KB chunks<br/>pgvector + full-text search"]
+        history["Conversations · usage"]
+        feedback["Feedback events"]
+        limits["Shared rate limits<br/>Optional budget reservations"]
+    end
+
+    kb["Curated Alumnx KB"] --> ingest["Offline indexer<br/>Chunk · embed · version"]
+    ingest --> vectors
+    user --> ui --> proxy --> boundary --> harness
+    harness --> retrieval --> vectors
+    retrieval --> model --> gate
+    boundary --> resume --> jobs
+    jobs --> gate
+    gate --> history
+    harness --> history
+    boundary --> limits
+    boundary --> feedback
+    boundary --> ui
+    history --> ui
+    feedback --> ui
+
+    ci["GitHub Actions<br/>Tests · lint · build"] -. quality gate .-> api
+    telemetry["Sanitized telemetry<br/>Optional LangSmith metadata"] -. observe .-> harness
 ```
 
-## Start here
+The harness uses fixed application routes; the model does not get arbitrary
+tool access. Knowledge answers use retrieved evidence, while resume processing
+parses files locally and sends a minimized profile only to the approved,
+read-only job search integration.
 
-- [Developer guide](docs/development.md) — local setup, configuration, tests,
-  migrations, KB indexing, analytics, and deployment checks.
-- [Architecture submission](docs/architecture-submission.md) — request flows,
-  model/tool boundaries, data design, and implementation status.
-- [Editable architecture diagram](docs-architecture.excalidraw)
+## Architecture guides
 
-## Quick start
+| Area | Guide |
+|---|---|
+| Harness | [Request lifecycle, routing, context assembly, tool boundaries](docs/architecture/harness.md) |
+| LLMOps | [Models, RAG/indexing, evaluation, traces, and cost controls](docs/architecture/llmops.md) |
+| API | [Endpoints, authentication, validation, and proxy behavior](docs/architecture/api.md) |
+| Frontend | [Next.js routes, session handling, and UI-to-API flow](docs/architecture/frontend.md) |
+| Repository structure | [Backend, frontend, tests, and migrations map](docs/architecture/repository-structure.md) |
+| Editable diagram | [Excalidraw source](docs-architecture.excalidraw) |
 
-Use Python 3.11+ and Node.js 22. Copy `.env.example` to `.env`, configure the
-required backend values, then run the API from `backend/`:
+## Run and operate
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
-python -m uvicorn alumnx_agent.main:app --reload --env-file ..\.env
-```
+- [Development guide](docs/development.md) — setup, environment, tests,
+  database migrations, KB indexing, and Railway release checklist.
+- [Architecture guide index](docs/architecture-submission.md) — map of the
+  separated architecture documents.
 
-Run the frontend from `frontend/`:
+Quick start prerequisites: Python 3.11+, Node.js 22, and a configured `.env`.
+Follow the [development guide](docs/development.md) before connecting a
+database or setting up Google sign-in.
 
-```powershell
-npm ci
-npm run dev
-```
+## Important limits
 
-The backend health check is `http://localhost:8000/healthz`. See the
-[developer guide](docs/development.md) before connecting a database or
-configuring Google sign-in.
-
-## Quality checks
-
-From `backend/`:
-
-```powershell
-python -m pytest
-```
-
-From `frontend/`:
-
-```powershell
-npm run lint
-npm run build
-```
-
-Backend tests use fake or isolated dependencies; they do not call the paid FDE
-endpoint or require a database. The offline golden tests validate application
-behavior and citation structure, not semantic correctness of live model output.
-
-## Important operating limits
-
-- Never commit API keys, OAuth secrets, database credentials, or personal
-  resume data. Use synthetic resumes with the FDE key.
-- Citation validation is structural; the email/phone/US-SSN redactor is narrow
-  and is not a general PII detector.
-- The optional `$0.55` monthly model budget is an application estimate using
-  reference prices. It does not limit or guarantee FDE provider billing.
-- Review the target database and current Alembic revision before migrating.
-  Production deployments and migrations are manual; do not assume a push
-  deploys or migrates the app.
+- Never commit credentials or personal resume data. Use synthetic resumes
+  with the assigned FDE key.
+- Citation checks validate source IDs and formatting; they do not prove
+  semantic entailment. Output redaction is limited, not a general PII detector.
+- The optional monthly model budget is an application estimate, not a guarantee
+  or limit on provider billing.
+- Database migrations and service deployment are environment-specific and
+  manual; a GitHub push alone does not deploy or migrate the application.
