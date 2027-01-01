@@ -1,17 +1,21 @@
 from typing import Mapping
 
-from alumnx_agent.context_engineering import (
+from alumnx_agent.agents.context_engineering import (
+    AnalyticsRecorder,
     ContextEngineeringAgent,
     ConversationMemory,
+    FeedbackRecorder,
     KnowledgeRetriever,
 )
-from alumnx_agent.gemini_client import GeminiClient, GeminiClientConfig
+from alumnx_agent.integrations.gemini_client import GeminiClient, GeminiClientConfig
 
 
 def create_context_engineering_agent(
     *,
     retriever: KnowledgeRetriever,
     memory: ConversationMemory | None = None,
+    feedback_recorder: FeedbackRecorder | None = None,
+    analytics_recorder: AnalyticsRecorder | None = None,
     environment: Mapping[str, str] | None = None,
 ) -> ContextEngineeringAgent:
     config = GeminiClientConfig.from_environment(environment)
@@ -24,4 +28,6 @@ def create_context_engineering_agent(
         retriever=retriever,
         model_client=model_client,
         memory=memory,
+        feedback_recorder=feedback_recorder,
+        analytics_recorder=analytics_recorder,
     )

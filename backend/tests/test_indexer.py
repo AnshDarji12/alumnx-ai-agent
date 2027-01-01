@@ -4,8 +4,8 @@ from dataclasses import replace
 
 import pytest
 
-from alumnx_agent.ingestion import IngestedChunk
-from alumnx_agent.indexer import KnowledgeBaseIndexer
+from alumnx_agent.knowledge.ingestion import IngestedChunk
+from alumnx_agent.knowledge.indexer import KnowledgeBaseIndexer
 
 
 class FakeEmbeddingClient:

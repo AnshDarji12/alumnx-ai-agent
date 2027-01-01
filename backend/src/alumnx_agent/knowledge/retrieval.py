@@ -1,11 +1,33 @@
 from collections.abc import Callable, Sequence
+from hashlib import sha256
+import logging
+from time import perf_counter
 from typing import Protocol
 
+from redis.exceptions import RedisError
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from alumnx_agent.context_engineering import Evidence
-from alumnx_agent.db_models import EMBEDDING_DIMENSIONS, KnowledgeChunk
+from alumnx_agent.agents.context_engineering import Evidence
+from alumnx_agent.persistence.db_models import EMBEDDING_DIMENSIONS, KnowledgeChunk
+from alumnx_agent.observability.telemetry import AgentEvent, emit_agent_event
+from alumnx_agent.knowledge.retrieval_cache import RetrievalCacheDataError
+
+
+_CACHE_TTL_SECONDS = 900
+_cache_logger = logging.getLogger("alumnx_agent.cache")
+
+
+class EvidenceCache(Protocol):
+    async def get(self, key: str) -> list[Evidence] | None: ...
+
+    async def set(
+        self,
+        key: str,
+        evidence: Sequence[Evidence],
+        *,
+        ttl_seconds: int,
+    ) -> None: ...
 
 
 class TextEmbedder(Protocol):
@@ -21,6 +43,7 @@ class PostgresKnowledgeRetriever:
         document_id: str,
         document_version: str,
         reciprocal_rank_constant: int = 60,
+        cache: EvidenceCache | None = None,
     ) -> None:
         if not document_id.strip():
             raise ValueError("Document ID must not be empty.")
@@ -33,12 +56,32 @@ class PostgresKnowledgeRetriever:
         self._document_id = document_id.strip()
         self._document_version = document_version.strip()
         self._reciprocal_rank_constant = reciprocal_rank_constant
+        self._cache = cache
 
     async def retrieve(self, query: str, *, limit: int) -> Sequence[Evidence]:
         if not query.strip():
             raise ValueError("Retrieval query must not be empty.")
         if limit < 1:
             raise ValueError("Retrieval result limit must be positive.")
+
+        started = perf_counter()
+        cache_key = self._cache_key(query, limit)
+        cache_hit: bool | None = False if self._cache is not None else None
+        cache_available = self._cache is not None
+        if self._cache is not None:
+            try:
+                cached_evidence = await self._cache.get(cache_key)
+            except (RedisError, RetrievalCacheDataError) as error:
+                cache_available = False
+                self._log_cache_failure("read", error)
+            else:
+                cache_hit = cached_evidence is not None
+                if cached_evidence is not None:
+                    self._emit_retrieval_event(
+                        started,
+                        cache_hit=True,
+                    )
+                    return cached_evidence
 
         embeddings = await self._embedding_client.embed_texts([query])
         if len(embeddings) != 1 or len(embeddings[0]) != EMBEDDING_DIMENSIONS:
@@ -53,10 +96,64 @@ class PostgresKnowledgeRetriever:
             limit,
         )
         ranked_chunks = self._fuse_rankings(vector_results, keyword_results)
-        return [
+        evidence = [
             Evidence(source_id=chunk.source_id, text=chunk.content)
             for chunk in ranked_chunks[:limit]
         ]
+        if self._cache is not None and cache_available:
+            try:
+                await self._cache.set(
+                    cache_key,
+                    evidence,
+                    ttl_seconds=_CACHE_TTL_SECONDS,
+                )
+            except (RedisError, RetrievalCacheDataError) as error:
+                self._log_cache_failure("write", error)
+        self._emit_retrieval_event(started, cache_hit=cache_hit)
+        return evidence
+
+    def _cache_key(self, query: str, limit: int) -> str:
+        digest = sha256(
+            "\0".join(
+                (
+                    self._document_id,
+                    self._document_version,
+                    str(limit),
+                    query,
+                )
+            ).encode("utf-8")
+        ).hexdigest()
+        return f"alumnx:kb-retrieval:v1:{digest}"
+
+    @staticmethod
+    def _log_cache_failure(action: str, error: Exception) -> None:
+        _cache_logger.warning(
+            "Knowledge retrieval cache %s failed (%s).",
+            action,
+            type(error).__name__,
+        )
+        emit_agent_event(
+            AgentEvent(
+                stage="knowledge_cache",
+                outcome="failure",
+                error_code=f"cache_{action}_failed",
+            )
+        )
+
+    @staticmethod
+    def _emit_retrieval_event(
+        started: float,
+        *,
+        cache_hit: bool | None,
+    ) -> None:
+        emit_agent_event(
+            AgentEvent(
+                stage="knowledge_retrieval",
+                outcome="success",
+                duration_ms=round((perf_counter() - started) * 1000, 2),
+                cache_hit=cache_hit,
+            )
+        )
 
     async def _search(
         self,

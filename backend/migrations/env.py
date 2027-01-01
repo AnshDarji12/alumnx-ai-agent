@@ -1,7 +1,7 @@
 from alembic import context
 
-from alumnx_agent.database import DatabaseConfig, create_database_engine
-from alumnx_agent.db_models import Base
+from alumnx_agent.persistence.database import DatabaseConfig, create_database_engine
+from alumnx_agent.persistence.db_models import Base
 
 
 config = context.config

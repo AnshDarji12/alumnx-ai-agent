@@ -1,6 +1,9 @@
 import asyncio
+from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import httpx
 import pytest
@@ -8,8 +11,13 @@ import pytest
 from google import genai
 from google.genai import errors, types
 
-from alumnx_agent import gemini_client
-from alumnx_agent.gemini_client import GeminiClient, GeminiClientConfig, GeminiClientError
+from alumnx_agent.integrations import gemini_client
+from alumnx_agent.persistence.budget_types import (
+    ModelBudgetReservation,
+    MonthlyBudgetExceeded,
+)
+from alumnx_agent.integrations.gemini_client import GeminiClient, GeminiClientConfig, GeminiClientError
+from alumnx_agent.rate_limiting.rate_limit_types import RateLimitDecision, RateLimitExceeded
 
 
 def test_gemini_client_config_loads_fde_key_proxy_model_and_prices() -> None:
@@ -21,6 +29,7 @@ def test_gemini_client_config_loads_fde_key_proxy_model_and_prices() -> None:
             "GEMINI_EMBEDDING_MODEL": "gemini-embedding-001",
             "GEMINI_INPUT_USD_PER_MILLION_TOKENS": "0.1",
             "GEMINI_OUTPUT_USD_PER_MILLION_TOKENS": "0.4",
+            "GEMINI_MONTHLY_ESTIMATED_BUDGET_USD": "0.55",
         }
     )
 
@@ -32,6 +41,7 @@ def test_gemini_client_config_loads_fde_key_proxy_model_and_prices() -> None:
     assert config.embedding_dimensions == 768
     assert config.input_usd_per_million_tokens == 0.1
     assert config.output_usd_per_million_tokens == 0.4
+    assert config.monthly_estimated_budget_usd == 0.55
     assert GeminiClientConfig.from_environment({}) is None
 
 
@@ -53,6 +63,16 @@ def test_gemini_client_config_rejects_invalid_token_price() -> None:
             {
                 "GEMINI_FDE_TALENT_HUNT_KEY": "test-key",
                 "GEMINI_INPUT_USD_PER_MILLION_TOKENS": "-0.5",
+            }
+        )
+
+
+def test_gemini_client_config_requires_reference_prices_for_budget_cap() -> None:
+    with pytest.raises(ValueError, match="reference prices"):
+        GeminiClientConfig.from_environment(
+            {
+                "GEMINI_FDE_TALENT_HUNT_KEY": "test-key",
+                "GEMINI_MONTHLY_ESTIMATED_BUDGET_USD": "0.55",
             }
         )
 
@@ -101,6 +121,109 @@ class FakeSdkClient:
         self.aio = SimpleNamespace(models=self.models)
 
 
+class FakeRateLimiter:
+    def __init__(self, decision: RateLimitDecision | None = None) -> None:
+        self.decision = decision or RateLimitDecision(
+            allowed=True,
+            count=1,
+            retry_after_seconds=60,
+        )
+        self.calls: list[tuple[str, str, int, int]] = []
+
+    async def consume(
+        self,
+        namespace: str,
+        identity: str,
+        *,
+        limit: int,
+        window_seconds: int,
+    ) -> RateLimitDecision:
+        self.calls.append((namespace, identity, limit, window_seconds))
+        return self.decision
+
+
+class FakeMonthlyBudget:
+    def __init__(self, *, reject: bool = False) -> None:
+        self.reject = reject
+        self.reservations: list[Decimal] = []
+        self.settlements: list[tuple[ModelBudgetReservation, Decimal]] = []
+
+    async def reserve(self, estimated_cost_usd: Decimal) -> ModelBudgetReservation:
+        self.reservations.append(estimated_cost_usd)
+        if self.reject:
+            raise MonthlyBudgetExceeded(60)
+        return ModelBudgetReservation(
+            id=uuid4(),
+            month_start=date(2027, 1, 1),
+            reserved_usd=estimated_cost_usd,
+        )
+
+    async def settle(
+        self,
+        reservation: ModelBudgetReservation,
+        actual_estimated_cost_usd: Decimal,
+    ) -> None:
+        self.settlements.append((reservation, actual_estimated_cost_usd))
+
+
+def test_monthly_budget_reserves_max_output_cost_and_settles_provider_usage() -> None:
+    sdk_client = FakeSdkClient()
+    budget = FakeMonthlyBudget()
+    model_client = GeminiClient(
+        GeminiClientConfig(
+            api_key="test-key",
+            input_usd_per_million_tokens=0.1,
+            output_usd_per_million_tokens=0.4,
+            monthly_estimated_budget_usd=0.55,
+        ),
+        sdk_client=sdk_client,
+        monthly_budget=budget,
+    )
+
+    result = asyncio.run(
+        model_client.generate(
+            system_instruction="Use the supplied evidence.",
+            user_content="Question",
+            stage="answer_generation",
+            max_output_tokens=32,
+        )
+    )
+
+    assert len(budget.reservations) == 1
+    assert budget.reservations[0] > Decimal("0.000018")
+    assert len(budget.settlements) == 1
+    assert budget.settlements[0][0].reserved_usd == budget.reservations[0]
+    assert budget.settlements[0][1] == Decimal("0.000018")
+    assert result.usage.estimated_cost_usd == pytest.approx(0.000018)
+
+
+def test_monthly_budget_rejection_prevents_provider_call() -> None:
+    sdk_client = FakeSdkClient()
+    budget = FakeMonthlyBudget(reject=True)
+    model_client = GeminiClient(
+        GeminiClientConfig(
+            api_key="test-key",
+            input_usd_per_million_tokens=0.1,
+            output_usd_per_million_tokens=0.4,
+            monthly_estimated_budget_usd=0.55,
+        ),
+        sdk_client=sdk_client,
+        monthly_budget=budget,
+    )
+
+    with pytest.raises(MonthlyBudgetExceeded):
+        asyncio.run(
+            model_client.generate(
+                system_instruction="Instructions",
+                user_content="Question",
+                stage="answer_generation",
+            )
+        )
+
+    assert sdk_client.models.generate_args is None
+    assert budget.settlements == []
+
+
 def test_gemini_client_uses_sdk_model_and_reports_usage() -> None:
     sdk_client = FakeSdkClient()
     model_client = GeminiClient(
@@ -133,6 +256,141 @@ def test_gemini_client_uses_sdk_model_and_reports_usage() -> None:
     config = sdk_client.models.generate_args["config"]
     assert config.system_instruction == "Answer only from supplied evidence."
     assert config.max_output_tokens == 4096
+
+
+def test_gemini_client_accepts_bounded_output_tokens_for_classification() -> None:
+    sdk_client = FakeSdkClient()
+    model_client = GeminiClient(
+        GeminiClientConfig(api_key="test-key"),
+        sdk_client=sdk_client,
+    )
+
+    asyncio.run(
+        model_client.generate(
+            system_instruction="Return one sentiment label.",
+            user_content="User message",
+            stage="sentiment_evaluation",
+            max_output_tokens=8,
+        )
+    )
+
+    assert sdk_client.models.generate_args is not None
+    config = sdk_client.models.generate_args["config"]
+    assert config.max_output_tokens == 8
+
+
+def test_gemini_client_rejects_output_token_limits_outside_provider_range() -> None:
+    sdk_client = FakeSdkClient()
+    model_client = GeminiClient(
+        GeminiClientConfig(api_key="test-key"),
+        sdk_client=sdk_client,
+    )
+
+    with pytest.raises(ValueError, match="max_output_tokens"):
+        asyncio.run(
+            model_client.generate(
+                system_instruction="Instructions",
+                user_content="Question",
+                stage="sentiment_evaluation",
+                max_output_tokens=0,
+            )
+        )
+
+    assert sdk_client.models.generate_args is None
+
+
+def test_model_rate_limit_is_reserved_before_calling_provider() -> None:
+    sdk_client = FakeSdkClient()
+    limiter = FakeRateLimiter(
+        RateLimitDecision(allowed=False, count=26, retry_after_seconds=41)
+    )
+    model_client = GeminiClient(
+        GeminiClientConfig(api_key="test-key"),
+        sdk_client=sdk_client,
+        rate_limiter=limiter,
+        model_requests_per_minute=25,
+    )
+
+    with pytest.raises(RateLimitExceeded) as error:
+        asyncio.run(
+            model_client.generate(
+                system_instruction="Instructions",
+                user_content="Question",
+                stage="answer_generation",
+            )
+        )
+
+    assert error.value.retry_after_seconds == 41
+    assert sdk_client.models.generate_args is None
+    assert limiter.calls == [("fde_model", "shared", 25, 60)]
+
+
+def test_generation_and_embeddings_share_the_provider_rate_bucket() -> None:
+    sdk_client = FakeSdkClient()
+    limiter = FakeRateLimiter()
+    model_client = GeminiClient(
+        GeminiClientConfig(api_key="test-key", embedding_dimensions=2),
+        sdk_client=sdk_client,
+        rate_limiter=limiter,
+    )
+
+    async def call_both() -> None:
+        await model_client.generate(
+            system_instruction="Instructions",
+            user_content="Question",
+            stage="answer_generation",
+        )
+        await model_client.embed_texts(["query-1", "query-2"])
+
+    asyncio.run(call_both())
+
+    assert limiter.calls == [
+        ("fde_model", "shared", 25, 60),
+        ("fde_model", "shared", 25, 60),
+    ]
+
+
+def test_model_concurrency_setting_bounds_parallel_provider_calls() -> None:
+    class TrackingModels(FakeModels):
+        def __init__(self) -> None:
+            super().__init__()
+            self.active = 0
+            self.maximum_active = 0
+
+        async def generate_content(self, **kwargs: Any) -> Any:
+            self.active += 1
+            self.maximum_active = max(self.maximum_active, self.active)
+            await asyncio.sleep(0.01)
+            self.active -= 1
+            return self.generation_result
+
+    sdk_client = FakeSdkClient()
+    tracking_models = TrackingModels()
+    sdk_client.models = tracking_models
+    sdk_client.aio = SimpleNamespace(models=tracking_models)
+    model_client = GeminiClient(
+        GeminiClientConfig(
+            api_key="test-key",
+            max_concurrent_requests=1,
+        ),
+        sdk_client=sdk_client,
+    )
+
+    async def call_three() -> None:
+        await asyncio.gather(
+            *[
+                model_client.generate(
+                    system_instruction="Instructions",
+                    user_content=f"Question {index}",
+                    stage="answer_generation",
+                )
+                for index in range(3)
+            ]
+        )
+
+    asyncio.run(call_three())
+
+    assert tracking_models.maximum_active == 1
 
 
 def test_gemini_client_rejects_requests_over_provider_size_limit() -> None:

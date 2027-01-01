@@ -2,7 +2,8 @@ import pytest
 from fastapi.testclient import TestClient
 
 from alumnx_agent.agent_factory import create_context_engineering_agent
-from alumnx_agent.context_engineering import ContextEngineeringAgent, Evidence
+from alumnx_agent.security.auth import UserPrincipal
+from alumnx_agent.agents.context_engineering import ContextEngineeringAgent, Evidence
 from alumnx_agent.main import create_application, parse_allowed_origins
 from alumnx_agent.runtime import create_configured_app
 
@@ -10,6 +11,12 @@ from alumnx_agent.runtime import create_configured_app
 class EmptyRetriever:
     async def retrieve(self, query: str, *, limit: int) -> list[Evidence]:
         return []
+
+
+class FakeAuthenticator:
+    async def authenticate(self, token: str) -> UserPrincipal:
+        assert token == "test-token"
+        return UserPrincipal(subject="test-user")
 
 
 def test_allowed_origins_parse_exact_comma_separated_origins() -> None:
@@ -60,12 +67,14 @@ def test_configured_app_connects_api_to_context_harness() -> None:
         create_configured_app(
             retriever=EmptyRetriever(),
             environment={"GEMINI_FDE_TALENT_HUNT_KEY": "test-key"},
+            authenticator=FakeAuthenticator(),
         )
     )
 
     response = client.post(
         "/api/v1/chat",
         json={"message": "What programs do you offer?"},
+        headers={"Authorization": "Bearer test-token"},
     )
 
     assert response.status_code == 200

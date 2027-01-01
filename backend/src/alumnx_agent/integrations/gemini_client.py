@@ -1,10 +1,19 @@
+import asyncio
 from dataclasses import dataclass
+from decimal import Decimal
 import json
 import math
 import os
 from typing import Mapping, Protocol, Sequence
 from urllib.parse import urlsplit
 
+from alumnx_agent.persistence.budget_types import (
+    ModelBudgetReservation,
+    MonthlyBudgetExceeded,
+    MonthlyModelBudget,
+)
+from alumnx_agent.observability.telemetry import AgentEvent, emit_agent_event
+from alumnx_agent.rate_limiting.rate_limit_types import RateLimitExceeded, SharedRateLimiter
 from google import genai
 from google.genai import errors, types
 import httpx
@@ -43,7 +52,9 @@ class GeminiClientConfig:
     embedding_dimensions: int = DEFAULT_EMBEDDING_DIMENSIONS
     input_usd_per_million_tokens: float | None = None
     output_usd_per_million_tokens: float | None = None
+    monthly_estimated_budget_usd: float | None = None
     timeout_seconds: float = 30
+    max_concurrent_requests: int = 4
 
     @classmethod
     def from_environment(
@@ -87,6 +98,12 @@ class GeminiClientConfig:
             output_usd_per_million_tokens=read_price(
                 "GEMINI_OUTPUT_USD_PER_MILLION_TOKENS"
             ),
+            monthly_estimated_budget_usd=read_price(
+                "GEMINI_MONTHLY_ESTIMATED_BUDGET_USD"
+            ),
+            max_concurrent_requests=int(
+                settings.get("MAX_CONCURRENT_MODEL_REQUESTS", "4")
+            ),
         )
 
     def __post_init__(self) -> None:
@@ -100,6 +117,8 @@ class GeminiClientConfig:
             raise ValueError("Embedding dimensions must be a positive integer.")
         if self.timeout_seconds <= 0:
             raise ValueError("The Gemini API timeout must be greater than zero.")
+        if self.max_concurrent_requests < 1:
+            raise ValueError("Maximum concurrent model requests must be positive.")
         parsed_url = urlsplit(self.base_url)
         if (
             parsed_url.scheme != "https"
@@ -114,11 +133,20 @@ class GeminiClientConfig:
         for price in (
             self.input_usd_per_million_tokens,
             self.output_usd_per_million_tokens,
+            self.monthly_estimated_budget_usd,
         ):
             if price is not None and (
                 not math.isfinite(price) or price < 0
             ):
                 raise ValueError("Token prices must be finite and non-negative.")
+        if self.monthly_estimated_budget_usd is not None and (
+            self.input_usd_per_million_tokens is None
+            or self.output_usd_per_million_tokens is None
+        ):
+            raise ValueError(
+                "Both token reference prices are required when the estimated "
+                "monthly budget is enabled."
+            )
 
 
 class GenerateUsageMetadata(Protocol):
@@ -176,6 +204,7 @@ class LanguageModelClient(Protocol):
         system_instruction: str,
         user_content: str,
         stage: str,
+        max_output_tokens: int = MAX_OUTPUT_TOKENS,
     ) -> ModelResult: ...
 
 
@@ -185,8 +214,22 @@ class GeminiClient:
         config: GeminiClientConfig,
         *,
         sdk_client: GeminiSdkClient | None = None,
+        rate_limiter: SharedRateLimiter | None = None,
+        monthly_budget: MonthlyModelBudget | None = None,
+        model_requests_per_minute: int = 25,
     ) -> None:
+        if not 1 <= model_requests_per_minute <= 30:
+            raise ValueError("Model requests per minute must be between 1 and 30.")
         self._config = config
+        self._rate_limiter = rate_limiter
+        if config.monthly_estimated_budget_usd is not None and monthly_budget is None:
+            raise ValueError(
+                "A persistent monthly model-budget store is required when the "
+                "estimated budget is enabled."
+            )
+        self._monthly_budget = monthly_budget
+        self._model_requests_per_minute = model_requests_per_minute
+        self._call_semaphore = asyncio.Semaphore(config.max_concurrent_requests)
         self._sdk_client = sdk_client or genai.Client(
             api_key=config.api_key,
             http_options=types.HttpOptions(
@@ -202,45 +245,70 @@ class GeminiClient:
         system_instruction: str,
         user_content: str,
         stage: str,
+        max_output_tokens: int = MAX_OUTPUT_TOKENS,
     ) -> ModelResult:
+        if not 1 <= max_output_tokens <= MAX_OUTPUT_TOKENS:
+            raise ValueError(
+                f"max_output_tokens must be between 1 and {MAX_OUTPUT_TOKENS}."
+            )
         request = {
             "systemInstruction": {"parts": [{"text": system_instruction}]},
             "contents": [{"role": "user", "parts": [{"text": user_content}]}],
             "generationConfig": {
                 "temperature": 0.2,
-                "maxOutputTokens": MAX_OUTPUT_TOKENS,
+                "maxOutputTokens": max_output_tokens,
             },
         }
-        self._validate_request_size(request)
-        try:
-            response = await self._sdk_client.aio.models.generate_content(
-                model=self._config.model,
-                contents=user_content,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    temperature=0.2,
-                    max_output_tokens=MAX_OUTPUT_TOKENS,
-                ),
+        request_size_bytes = self._validate_request_size(request)
+        async with self._call_semaphore:
+            await self._reserve_provider_request()
+            reservation = await self._reserve_monthly_budget(
+                input_bytes=request_size_bytes,
+                max_output_tokens=max_output_tokens,
             )
-        except (errors.APIError, httpx.HTTPError) as error:
-            status_code = error.code if isinstance(error, errors.APIError) else None
-            if status_code == 429:
+            try:
+                response = await self._sdk_client.aio.models.generate_content(
+                    model=self._config.model,
+                    contents=user_content,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_instruction,
+                        temperature=0.2,
+                        max_output_tokens=max_output_tokens,
+                    ),
+                )
+            except (errors.APIError, httpx.HTTPError) as error:
+                status_code = error.code if isinstance(error, errors.APIError) else None
+                if status_code == 429:
+                    if reservation is not None:
+                        await self._monthly_budget.settle(
+                            reservation,
+                            Decimal("0"),
+                        )
+                    raise GeminiClientError(
+                        "The FDE Gemini rate limit or monthly budget was reached; "
+                        "check usage before retrying (HTTP 429)."
+                    ) from error
+                if status_code is not None:
+                    raise GeminiClientError(
+                        f"Gemini returned HTTP {status_code}."
+                    ) from error
                 raise GeminiClientError(
-                    "The FDE Gemini rate limit or monthly budget was reached; "
-                    "check usage before retrying (HTTP 429)."
+                    "The Gemini request could not be completed."
                 ) from error
-            if status_code is not None:
-                raise GeminiClientError(
-                    f"Gemini returned HTTP {status_code}."
-                ) from error
-            raise GeminiClientError(
-                "The Gemini request could not be completed."
-            ) from error
 
         text = response.text
         if not isinstance(text, str) or not text.strip():
             raise GeminiClientError("Gemini returned no usable answer.")
         usage = self._extract_usage(response.usage_metadata, stage)
+        if reservation is not None:
+            if usage.estimated_cost_usd is None:
+                raise GeminiClientError(
+                    "Gemini usage cannot be priced while the monthly budget is enabled."
+                )
+            await self._monthly_budget.settle(
+                reservation,
+                Decimal(str(usage.estimated_cost_usd)),
+            )
         return ModelResult(text=text.strip(), usage=usage)
 
     async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
@@ -259,30 +327,46 @@ class GeminiClient:
                 for text in texts
             ],
         }
-        self._validate_request_size(request)
-        try:
-            response = await self._sdk_client.aio.models.embed_content(
-                model=self._config.embedding_model,
-                contents=list(texts),
-                config=types.EmbedContentConfig(
-                    output_dimensionality=self._config.embedding_dimensions
-                ),
+        request_size_bytes = self._validate_request_size(request)
+        async with self._call_semaphore:
+            await self._reserve_provider_request()
+            reservation = await self._reserve_monthly_budget(
+                input_bytes=request_size_bytes,
+                max_output_tokens=0,
             )
-        except (errors.APIError, httpx.HTTPError) as error:
-            status_code = error.code if isinstance(error, errors.APIError) else None
-            if status_code == 429:
+            try:
+                response = await self._sdk_client.aio.models.embed_content(
+                    model=self._config.embedding_model,
+                    contents=list(texts),
+                    config=types.EmbedContentConfig(
+                        output_dimensionality=self._config.embedding_dimensions
+                    ),
+                )
+            except (errors.APIError, httpx.HTTPError) as error:
+                status_code = error.code if isinstance(error, errors.APIError) else None
+                if status_code == 429:
+                    if reservation is not None:
+                        await self._monthly_budget.settle(
+                            reservation,
+                            Decimal("0"),
+                        )
+                    raise GeminiClientError(
+                        "The FDE Gemini rate limit or monthly budget was reached; "
+                        "check usage before retrying (HTTP 429)."
+                    ) from error
+                if status_code is not None:
+                    raise GeminiClientError(
+                        f"Gemini returned HTTP {status_code}."
+                    ) from error
                 raise GeminiClientError(
-                    "The FDE Gemini rate limit or monthly budget was reached; "
-                    "check usage before retrying (HTTP 429)."
+                    "The Gemini embedding request could not be completed."
                 ) from error
-            if status_code is not None:
-                raise GeminiClientError(
-                    f"Gemini returned HTTP {status_code}."
-                ) from error
-            raise GeminiClientError(
-                "The Gemini embedding request could not be completed."
-            ) from error
 
+        if reservation is not None:
+            await self._monthly_budget.settle(
+                reservation,
+                reservation.reserved_usd,
+            )
         embeddings = response.embeddings
         if embeddings is None or len(embeddings) != len(texts):
             raise GeminiClientError(
@@ -300,8 +384,51 @@ class GeminiClient:
             vectors.append(vector)
         return vectors
 
+    async def _reserve_provider_request(self) -> None:
+        if self._rate_limiter is None:
+            return
+        decision = await self._rate_limiter.consume(
+            "fde_model",
+            "shared",
+            limit=self._model_requests_per_minute,
+            window_seconds=60,
+        )
+        if not decision.allowed:
+            raise RateLimitExceeded(decision.retry_after_seconds)
+
+    async def _reserve_monthly_budget(
+        self,
+        *,
+        input_bytes: int,
+        max_output_tokens: int,
+    ) -> ModelBudgetReservation | None:
+        if self._monthly_budget is None:
+            return None
+        input_price = self._config.input_usd_per_million_tokens
+        output_price = self._config.output_usd_per_million_tokens
+        if input_price is None or output_price is None:
+            raise RuntimeError(
+                "The monthly model budget requires configured token reference prices."
+            )
+
+        cost = (
+            Decimal(input_bytes) * Decimal(str(input_price))
+            + Decimal(max_output_tokens) * Decimal(str(output_price))
+        ) / Decimal("1000000")
+        try:
+            return await self._monthly_budget.reserve(cost)
+        except MonthlyBudgetExceeded:
+            emit_agent_event(
+                AgentEvent(
+                    stage="model_budget",
+                    outcome="failure",
+                    error_code="monthly_budget_exceeded",
+                )
+            )
+            raise
+
     @staticmethod
-    def _validate_request_size(request: dict[str, object]) -> None:
+    def _validate_request_size(request: dict[str, object]) -> int:
         encoded_request = json.dumps(
             request,
             ensure_ascii=False,
@@ -311,6 +438,7 @@ class GeminiClient:
             raise GeminiClientError(
                 "The Gemini request exceeds the provider's 200 KB limit."
             )
+        return len(encoded_request)
 
     def _extract_usage(
         self,

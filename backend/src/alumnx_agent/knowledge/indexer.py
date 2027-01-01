@@ -6,10 +6,10 @@ from sqlalchemy import delete
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from alumnx_agent.db_models import EMBEDDING_DIMENSIONS, KnowledgeChunk
-from alumnx_agent.gemini_client import MAX_EMBEDDING_BATCH_SIZE
-from alumnx_agent.ingestion import IngestedChunk
-from alumnx_agent.retrieval import TextEmbedder
+from alumnx_agent.persistence.db_models import EMBEDDING_DIMENSIONS, KnowledgeChunk
+from alumnx_agent.integrations.gemini_client import MAX_EMBEDDING_BATCH_SIZE
+from alumnx_agent.knowledge.ingestion import IngestedChunk
+from alumnx_agent.knowledge.retrieval import TextEmbedder
 
 
 _MAX_BATCH_COUNT = min(50, MAX_EMBEDDING_BATCH_SIZE)

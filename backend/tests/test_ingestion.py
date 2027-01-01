@@ -1,6 +1,6 @@
 import pytest
 
-from alumnx_agent.ingestion import (
+from alumnx_agent.knowledge.ingestion import (
     ChunkingPolicy,
     DocumentSection,
     chunk_sections,

@@ -1,0 +1,2 @@
+class ConversationOwnershipError(RuntimeError):
+    pass

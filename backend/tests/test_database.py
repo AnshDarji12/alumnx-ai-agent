@@ -1,7 +1,7 @@
 import pytest
 
-from alumnx_agent import database
-from alumnx_agent.db_models import EMBEDDING_DIMENSIONS, KnowledgeChunk
+from alumnx_agent.persistence import database
+from alumnx_agent.persistence.db_models import EMBEDDING_DIMENSIONS, KnowledgeChunk
 
 
 HOSTED_DATABASE_URL = (
