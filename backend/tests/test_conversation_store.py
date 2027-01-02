@@ -574,4 +574,5 @@ def test_analytics_summary_aggregates_categories_costs_and_feedback_sources() ->
         session.statements[6].compile(dialect=postgresql.dialect())
     ).lower()
     assert "jsonb_array_elements_text" in source_feedback_sql
+    assert "as retrieval_sources(source_id)" in source_feedback_sql
     assert "feedback_events.source = " in source_feedback_sql

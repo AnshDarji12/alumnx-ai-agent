@@ -471,7 +471,9 @@ class PostgresConversationStore:
             )
             retrieval_sources = func.jsonb_array_elements_text(
                 FeedbackRecord.retrieval_sources
-            ).table_valued("source_id").alias("retrieval_sources")
+            ).table_valued("source_id").render_derived(
+                name="retrieval_sources"
+            )
             retrieval_feedback_result = await session.execute(
                 select(
                     retrieval_sources.c.source_id,

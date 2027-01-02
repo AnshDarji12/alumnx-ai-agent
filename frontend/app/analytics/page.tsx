@@ -439,9 +439,6 @@ export default function AnalyticsPage() {
           <section className="analytics-message analytics-error" role="alert">
             <h2>Dashboard unavailable</h2>
             <p>{error}</p>
-            <p>
-              Access is restricted to configured analytics administrators.
-            </p>
           </section>
         )}
 
